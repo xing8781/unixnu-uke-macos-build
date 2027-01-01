@@ -20,6 +20,10 @@ on:
         description: '8-byte platform seed (hex)'
         required: true
         default: '6b2e9f41c0a7d358'
+      kernel_args_extra:
+        description: 'Extra kernel boot args, space separated (NAME=VALUE replaces the board.toml arg of the same name; bare dashes like -v are appended)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -141,12 +145,15 @@ jobs:
           PY
 
       - name: Build payload.img
+        env:
+          EXTRA_KERNEL_ARGS: ${{ inputs.kernel_args_extra }}
         run: |
           set -eux
           cd UniXNU
           KERNEL=$(find ../artifacts/kernel -name kernel.macho | head -1)
           test -n "$KERNEL"
           ARGS=(--kernel "$KERNEL" --gpu-addon ../UniXNU-uke/fi/gpuaddon.bin --owner-trust-cache ../UniXNU-uke/fi/owner-trust.bundle --unique-chip-id ${{ inputs.unique_chip_id }})
+          for a in $EXTRA_KERNEL_ARGS; do ARGS+=(--kernel-arg "$a"); done
           SEED=$(find ../artifacts/seed -name data.dbr 2>/dev/null | head -1 || true)
           [ -n "$SEED" ] && ARGS+=(--data-ramdisk "$SEED")
           ./unixnu build payload -D ../UniXNU-uke "${ARGS[@]}"
