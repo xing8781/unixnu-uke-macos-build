@@ -101,6 +101,16 @@ jobs:
           ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke
           ./unixnu tree -D ../UniXNU-uke
 
+      - name: Install root-policies.bin into the build tree
+        run: |
+          set -eux
+          cd UniXNU
+          OUT=$(./unixnu status --json -D ../UniXNU-uke | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+          mkdir -p "$OUT/tree/build/sheng-source-storage"
+          cp ../UniXNU-uke/fi/root-policies.bin "$OUT/tree/build/sheng-source-storage/root-policies.bin"
+          ls -l "$OUT/tree/build/sheng-source-storage/root-policies.bin"
+
       - name: Allow a no-seed validation build (only when seed_run_id is empty)
         if: ${{ inputs.seed_run_id == '' }}
         run: |
