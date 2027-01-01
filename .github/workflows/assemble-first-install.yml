@@ -101,6 +101,19 @@ jobs:
           ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke
           ./unixnu tree -D ../UniXNU-uke
 
+      - name: Allow a no-seed validation build (only when seed_run_id is empty)
+        if: ${{ inputs.seed_run_id == '' }}
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('UniXNU/scripts/unixnu/payload.py')
+          s = p.read_text()
+          old = "    if config.get('XNU_OWNER_DATA_MOUNT'):"
+          assert old in s
+          p.write_text(s.replace(old, "    if False and config.get('XNU_OWNER_DATA_MOUNT'):", 1))
+          print('patched check_data_input: validation build without data seed')
+          PY
+
       - name: Build payload.img
         run: |
           set -eux
