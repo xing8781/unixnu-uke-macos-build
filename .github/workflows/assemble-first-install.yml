@@ -67,11 +67,14 @@ jobs:
         run: |
           set -x
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mtools device-tree-compiler llvm python3-yaml zlib1g-dev libbz2-dev
-          if ! command -v llvm-nm >/dev/null; then
-            for b in /usr/lib/llvm-*/bin/llvm-nm; do [ -x "$b" ] && sudo ln -sf "$b" /usr/local/bin/llvm-nm && break; done
-          fi
-          dtc --version; mformat --version | head -1; llvm-nm --version | head -1
+          sudo apt-get install -y -qq --no-install-recommends mtools device-tree-compiler llvm lld clang python3-yaml zlib1g-dev libbz2-dev
+          for t in llvm-nm llvm-objcopy llvm-size llvm-readelf llvm-objdump ld.lld lld clang; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              b=$(ls /usr/lib/llvm-*/bin/$t 2>/dev/null | head -1 || true)
+              [ -n "$b" ] && sudo ln -sf "$b" /usr/local/bin/$t
+            fi
+          done
+          dtc --version; mformat --version | head -1; llvm-nm --version | head -1; ld.lld --version | head -1
 
       - name: Download kernel artifact
         env:
