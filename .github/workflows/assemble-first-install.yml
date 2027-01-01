@@ -1,0 +1,137 @@
+name: assemble-first-install
+
+# First-install assembly for Xiaomi Pad 7 (uke): takes the kernel artifact of build-uke-kernel-linux
+# plus the pre-built first-install inputs in fi/ (root-policies.bin, owner-trust.bundle, gpuaddon.bin,
+# vendor_boot_stock.img) and produces payload.img and vendor_boot_initial.img on ubuntu-latest
+# with the official `unixnu build payload` / `unixnu vendor_boot` code paths.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: 'Run id of a successful build-uke-kernel-linux run'
+        required: true
+        default: '53067478770'
+      seed_run_id:
+        description: 'Run id of a successful build-uke-data-seed run (empty = no data seed)'
+        required: false
+        default: ''
+      unique_chip_id:
+        description: '8-byte platform seed (hex)'
+        required: true
+        default: '6b2e9f41c0a7d358'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-uke
+          lfs: false
+
+      - name: Check out UniXNU core (macos)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out SM7675 SoC layer (feeds.toml sibling source)
+        run: |
+          set -eux
+          python3 - <<'PY' > /tmp/sm7675.txt
+          import tomllib
+          d = tomllib.load(open('UniXNU-uke/feeds.toml', 'rb'))
+          s = next(x for x in d['source'] if x['name'] == 'sm7675')
+          print(s['git'])
+          print(s['commit'])
+          PY
+          url=$(sed -n 1p /tmp/sm7675.txt)
+          sha=$(sed -n 2p /tmp/sm7675.txt)
+          git init -q UniXNU-sm7675-common
+          git -C UniXNU-sm7675-common remote add origin "$url"
+          git -C UniXNU-sm7675-common fetch -q --depth 1 origin "$sha" || git -C UniXNU-sm7675-common fetch -q origin
+          git -C UniXNU-sm7675-common checkout -q "$sha"
+          git -C UniXNU-sm7675-common log -1 --format='%h %s'
+
+      - name: Install host dependencies (dtc, mtools, llvm-nm)
+        run: |
+          set -x
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mtools device-tree-compiler llvm python3-yaml zlib1g-dev libbz2-dev
+          if ! command -v llvm-nm >/dev/null; then
+            for b in /usr/lib/llvm-*/bin/llvm-nm; do [ -x "$b" ] && sudo ln -sf "$b" /usr/local/bin/llvm-nm && break; done
+          fi
+          dtc --version; mformat --version | head -1; llvm-nm --version | head -1
+
+      - name: Download kernel artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ inputs.kernel_run_id }} --repo ${{ github.repository }} -D artifacts/kernel
+          find artifacts/kernel -maxdepth 3 -type f | head -20
+
+      - name: Download data seed artifact
+        if: ${{ inputs.seed_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ inputs.seed_run_id }} --repo ${{ github.repository }} -D artifacts/seed
+          find artifacts/seed -name 'data.dbr*' -exec ls -lh {} \;
+
+      - name: Fetch feeds (core sources and locked driver sources)
+        run: |
+          set -x
+          (cd UniXNU && ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread corecrypto-2023 IOStorageFamily -D ../UniXNU-uke)
+          (cd UniXNU-uke && python3 drivers/Ath12kWifi/tools/fetch-sources.py && python3 drivers/QcomIris/tools/fetch-sources.py)
+
+      - name: Defconfig and stage tree
+        run: |
+          set -x
+          cd UniXNU
+          ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke
+          ./unixnu tree -D ../UniXNU-uke
+
+      - name: Build payload.img
+        run: |
+          set -eux
+          cd UniXNU
+          KERNEL=$(find ../artifacts/kernel -name kernel.macho | head -1)
+          test -n "$KERNEL"
+          ARGS=(--kernel "$KERNEL" --gpu-addon ../UniXNU-uke/fi/gpuaddon.bin --owner-trust-cache ../UniXNU-uke/fi/owner-trust.bundle --unique-chip-id ${{ inputs.unique_chip_id }})
+          SEED=$(find ../artifacts/seed -name data.dbr 2>/dev/null | head -1 || true)
+          [ -n "$SEED" ] && ARGS+=(--data-ramdisk "$SEED")
+          ./unixnu build payload -D ../UniXNU-uke "${ARGS[@]}"
+          OUT=$(./unixnu status --json -D ../UniXNU-uke | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+          ls -lh "$OUT/payload/"
+          sha256sum "$OUT/payload/payload.img"
+
+      - name: Repack vendor_boot_initial.img
+        run: |
+          set -eux
+          cd UniXNU
+          ./unixnu vendor_boot -D ../UniXNU-uke --stock ../UniXNU-uke/fi/vendor_boot_stock.img --ramdisk "$OUT/payload/payload.img" -o "$OUT/payload/vendor_boot_initial.img"
+          ls -lh "$OUT/payload/"
+          mkdir -p upload
+          cp "$OUT/payload/payload.img" "$OUT/payload/payload.json" upload/ 2>/dev/null || cp "$OUT/payload/payload.img" upload/
+          cp "$OUT/payload/vendor_boot_initial.img" upload/
+          cp "$OUT/payload/vendor_boot.json" upload/ 2>/dev/null || true
+          sha256sum upload/*
+
+      - name: Upload first-install images
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-first-install-images
+          path: upload/
+          if-no-files-found: error
+          retention-days: 14
