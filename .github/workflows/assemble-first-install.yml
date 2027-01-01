@@ -104,6 +104,19 @@ jobs:
           ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke
           ./unixnu tree -D ../UniXNU-uke
 
+      - name: Accept the 3-tier M cluster type in devicetree.generate
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('UniXNU/scripts/unixnu/devicetree.py')
+          s = p.read_text()
+          old = "            if kind not in (['E'], ['P']):"
+          new = "            if kind not in (['E'], ['P'], ['M']):"
+          assert old in s
+          p.write_text(s.replace(old, new))
+          print('patched devicetree.py: accept M cluster type (3-tier AMP, uke.dts)')
+          PY
+
       - name: Install root-policies.bin into the build tree
         run: |
           set -eux
