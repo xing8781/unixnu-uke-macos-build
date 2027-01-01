@@ -36,6 +36,10 @@ on:
         description: 'If true: reset at the call site before invoking the symbol (requires entry_probe_reset_after)'
         required: false
         default: ''
+      payload_panic_screen:
+        description: 'Override board.toml [payload] panic_screen (true/false); the panic screen does not fit beside the stage 3 probe'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -54,27 +58,37 @@ jobs:
           lfs: false
 
       - name: Inject entry-probe keys into board.toml (diagnostic builds only)
-        if: ${{ inputs.entry_probe_reset_delay != '' }}
+        if: ${{ inputs.entry_probe_reset_delay != '' || inputs.payload_panic_screen != '' }}
         env:
           PROBE_DELAY: ${{ inputs.entry_probe_reset_delay }}
           PROBE_AFTER: ${{ inputs.entry_probe_reset_after }}
           PROBE_BEFORE: ${{ inputs.entry_probe_reset_before }}
+          PROBE_PANIC: ${{ inputs.payload_panic_screen }}
         run: |
           python3 - <<'PY'
-          import os, pathlib
+          import os, pathlib, re
           p = pathlib.Path('UniXNU-uke/board.toml')
-          lines = p.read_text().splitlines(keepends=True)
+          text = p.read_text()
+          panic = os.environ.get('PROBE_PANIC', '').strip().lower()
+          if panic in ('true', 'false'):
+              text, n = re.subn(r'(?m)^panic_screen\s*=.*$', f'panic_screen = {panic}', text)
+              assert n == 1, 'panic_screen line not found'
+              print('panic_screen set to', panic)
+          lines = text.splitlines(keepends=True)
           idx = next(i for i, l in enumerate(lines) if l.strip() == '[payload]')
-          extra = [f"entry_probe_reset_delay = {int(os.environ['PROBE_DELAY'])}\n"]
-          after = os.environ.get('PROBE_AFTER', '').strip()
-          if after:
-              extra.append(f'entry_probe_reset_after = "{after}"\n')
-          before = os.environ.get('PROBE_BEFORE', '').strip().lower()
-          if before in ('1', 'true', 'yes'):
-              extra.append('entry_probe_reset_before = true\n')
+          extra = []
+          delay = os.environ.get('PROBE_DELAY', '').strip()
+          if delay:
+              extra.append(f'entry_probe_reset_delay = {int(delay)}\n')
+              after = os.environ.get('PROBE_AFTER', '').strip()
+              if after:
+                  extra.append(f'entry_probe_reset_after = "{after}"\n')
+              before = os.environ.get('PROBE_BEFORE', '').strip().lower()
+              if before in ('1', 'true', 'yes'):
+                  extra.append('entry_probe_reset_before = true\n')
           lines[idx + 1:idx + 1] = extra
           p.write_text(''.join(lines))
-          print('injected into [payload]:', ''.join(extra).strip())
+          print('injected into [payload]:', ''.join(extra).strip() or '(none)')
           PY
 
       - name: Check out UniXNU core (macos)
